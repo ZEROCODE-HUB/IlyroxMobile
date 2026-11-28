@@ -28,7 +28,7 @@ const log = logger.scoped("ResetPasswordScreen");
 // Función helper para parsear parámetros de URL (tanto query ? como fragment #)
 const parseUrlParams = (url: string): Record<string, string> => {
   const params: Record<string, string> = {};
-  
+
   // Parsear query params (después de ?)
   const queryMatch = url.match(/\?([^#]*)/);
   if (queryMatch) {
@@ -38,7 +38,7 @@ const parseUrlParams = (url: string): Record<string, string> => {
       if (key) params[key] = decodeURIComponent(value || '');
     });
   }
-  
+
   // Parsear fragment params (después de #)
   const fragmentMatch = url.match(/#(.+)/);
   if (fragmentMatch) {
@@ -48,7 +48,7 @@ const parseUrlParams = (url: string): Record<string, string> => {
       if (key) params[key] = decodeURIComponent(value || '');
     });
   }
-  
+
   return params;
 };
 
@@ -123,7 +123,7 @@ const ResetPasswordScreen: React.FC = () => {
         setCurrentSession(session);
         setIsProcessingLink(false);
       }
-      
+
       // Evento específico de recuperación de contraseña
       if (event === 'PASSWORD_RECOVERY' && session) {
         setIsProcessingLink(false);
@@ -142,11 +142,11 @@ const ResetPasswordScreen: React.FC = () => {
       if (params.error || params.error_description || params.error_code) {
         hasProcessedLink.current = true;
         let msg = params.error_description?.replace(/\+/g, ' ') || params.error || "Error desconocido";
-        
+
         if (params.error_code === 'otp_expired') {
           msg = "El enlace de recuperación ha expirado o ya ha sido utilizado. Por favor, solicita uno nuevo.";
         }
-        
+
         log.error("Error en parámetros:", msg);
         setSessionError(msg);
         setIsProcessingLink(false);
@@ -232,7 +232,7 @@ const ResetPasswordScreen: React.FC = () => {
 
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      
+
       if (!session) {
         throw new Error("Sesión de recuperación no encontrada. El enlace es inválido o ha expirado.");
       }

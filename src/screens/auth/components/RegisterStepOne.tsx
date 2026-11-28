@@ -1,6 +1,6 @@
 /**
  * RegisterStepOne.tsx
- * Paso 1 del registro: Información básica
+ * Paso 1 del registro: Información Básica
  */
 
 import React, { useState } from "react";
