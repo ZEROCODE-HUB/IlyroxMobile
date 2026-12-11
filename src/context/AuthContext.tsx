@@ -7,6 +7,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useRef,
   useState,
 } from "react";
 import { supabase } from "../lib/supabase";
@@ -30,6 +31,8 @@ interface AuthContextType {
   loading: boolean;
   signOut: () => Promise<void>;
   refreshProfile: (newData?: perfiles) => Promise<void>;
+  beginEmailRegistration: (email: string) => void;
+  finishEmailRegistration: (registration?: { session: Session; profile: perfiles }) => void;
   isPasswordResetProcessing: boolean;
   startPasswordResetProcessing: () => void;
   endPasswordResetProcessing: () => void;
@@ -42,6 +45,8 @@ const AuthContext = createContext<AuthContextType>({
   loading: true,
   signOut: async () => {},
   refreshProfile: async () => {},
+  beginEmailRegistration: () => {},
+  finishEmailRegistration: () => {},
   isPasswordResetProcessing: false,
   startPasswordResetProcessing: () => {},
   endPasswordResetProcessing: () => {},
@@ -76,6 +81,25 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   // Hook personalizado para cargar perfiles con cache
   const { loadProfile, clearCache, updateCache } = useProfileLoader();
+
+  const registrationEmail = useRef<string | null>(null);
+  const beginEmailRegistration = useCallback((email: string) => {
+    registrationEmail.current = email;
+  }, []);
+
+  const isEmailRegistrationSession = useCallback((candidate: Session) => {
+    return registrationEmail.current === candidate.user.email?.toLowerCase();
+  }, []);
+
+  const finishEmailRegistration = useCallback<AuthContextType["finishEmailRegistration"]>((registration) => {
+    if (registration) {
+      updateCache(registration.profile.id, registration.profile);
+      setProfile(registration.profile);
+      setUser(registration.session.user);
+      setSession(registration.session);
+    }
+    registrationEmail.current = null;
+  }, [updateCache]);
 
   /**
    * Refrescar perfil manualmente o actualizarlo con datos conocidos
@@ -148,6 +172,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     onProfileChange: setProfile,
     onLoadingChange: setLoading,
     loadProfile,
+    isEmailRegistrationSession,
   });
 
   const value: AuthContextType = {
@@ -157,6 +182,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     loading,
     signOut,
     refreshProfile,
+    beginEmailRegistration,
+    finishEmailRegistration,
     isPasswordResetProcessing,
     startPasswordResetProcessing,
     endPasswordResetProcessing,

@@ -23,6 +23,7 @@ interface UseAuthListenerProps {
   onProfileChange: (profile: perfiles | null) => void;
   onLoadingChange: (loading: boolean) => void;
   loadProfile: (userId: string) => Promise<perfiles | null>;
+  isEmailRegistrationSession: (session: Session) => boolean;
 }
 
 export const useAuthListener = ({
@@ -31,6 +32,7 @@ export const useAuthListener = ({
   onProfileChange,
   onLoadingChange,
   loadProfile,
+  isEmailRegistrationSession,
 }: UseAuthListenerProps) => {
   useEffect(() => {
     let mounted = true;
@@ -75,6 +77,13 @@ export const useAuthListener = ({
       if (!mounted) return;
 
       log.info("handleAuthChange: Evento recibido", { event: _event, hasSession: !!session, userId: session?.user?.id });
+
+      // El formulario usa la sesión para crear el perfil. El layout la recibe
+      // junto con el perfil confirmado, cuando termina el registro.
+      if (session && isEmailRegistrationSession(session)) {
+        finishLoading();
+        return;
+      }
 
       // Verificar expiración (síncrono, seguro dentro del callback)
       if (session?.expires_at) {

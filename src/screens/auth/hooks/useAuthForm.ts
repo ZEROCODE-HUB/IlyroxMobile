@@ -156,10 +156,10 @@ export function useAuthForm() {
 
   const { uploadImage } = useImageUpload();
 
-  // Referencia al refreshProfile MAS RECIENTE (handleRegister se creo cuando aun no habia usuario).
-  const { refreshProfile } = useAuth();
-  const refreshProfileRef = useRef(refreshProfile);
-  refreshProfileRef.current = refreshProfile;
+  const { beginEmailRegistration, finishEmailRegistration } = useAuth();
+  const pendingRegistration = useRef<{ email: string; userId: string } | null>(null);
+  const registrationBusy = useRef(false);
+  const registrationActive = useRef(false);
 
   // Los errores de auth se muestran como banner INLINE dentro del bottom sheet:
   // en iOS no se puede presentar el ConfirmationModal (Modal nativo) sobre el
@@ -470,169 +470,234 @@ export function useAuthForm() {
 
   // Registro con email
   const handleRegister = useCallback(async (): Promise<boolean> => {
-    log.info("handleRegister: Iniciando registro");
+    if (registrationBusy.current) return false;
     setError(null);
     if (!validateStep1() || !validateProfessionalData()) return false;
 
+    const email = formState.email.trim().toLowerCase();
+    const pending = pendingRegistration.current;
+    if (registrationActive.current && pending?.email !== email) {
+      setError("Para terminar el registro, usa el correo con el que creaste la cuenta.");
+      return false;
+    }
+    let registration = pending?.email === email ? pending : null;
+
+    registrationBusy.current = true;
     setLoading(true);
     try {
-      // Verificar teléfono duplicado solo si se proporcionó
       const celularDigits = formState.phone.replace(/\D/g, "").slice(2);
       if (celularDigits.length >= 10) {
-        const { data: existingPhone } = await supabase
+        const phoneCheck = supabase
           .from("perfiles")
           .select("id")
-          .eq("celular", celularDigits)
-          .maybeSingle();
+          .eq("celular", celularDigits);
+        if (registration) phoneCheck.neq("id", registration.userId);
+        const { data: existingPhone } = await phoneCheck.limit(1).maybeSingle();
 
         if (existingPhone) {
-          showModal({
-            title: "Número ya registrado",
-            message: "Ya existe una cuenta registrada con este número de teléfono.",
-            confirmText: "OK",
-          });
-          setLoading(false);
+          setError("Ya existe una cuenta registrada con este número de teléfono.");
           return false;
         }
       }
 
-      // Preparar metadata del usuario para el trigger
-      const userMetadata = {
+      const profileDetails = {
         nombre: collapseSpaces(formState.name),
         apellido_paterno: collapseSpaces(formState.lastNamePaterno),
         apellido_materno: collapseSpaces(formState.lastNameMaterno),
-        prefijo_celular: "+52",
-        celular: celularDigits.length >= 10 ? celularDigits : null,
-        pais: "Mexico",
-        estado: formState.estado,
-        rol: "cliente",
         nombre_completo: collapseSpaces(
           `${formState.name} ${formState.lastNamePaterno} ${formState.lastNameMaterno}`,
         ),
+        estado: formState.estado,
         ocupacion: formState.ocupacion,
         modalidad: formState.modalidad || null,
         nombre_inmobiliaria: formState.nombreInmobiliaria || null,
         fecha_inicio_carrera: formState.fechaInicioCarrera || null,
         biografia: formState.biografia || null,
-        accepted_terms: formState.acceptedTerms,
-        accepted_privacy: formState.acceptedPrivacy,
-        accepted_age: formState.acceptedAge,
-        accepted_marketing: formState.acceptedMarketing,
+        prefijo_celular: "+52",
+        celular: celularDigits.length >= 10 ? celularDigits : null,
       };
 
-      log.info("handleRegister: Iniciando registro", { email: formState.email, name: formState.name });
+      // SIGNED_IN puede emitirse antes de que signUp devuelva la sesión.
+      beginEmailRegistration(email);
+      registrationActive.current = true;
+      if (!registration) {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password: formState.password,
+          options: {
+            data: {
+              ...profileDetails,
+              pais: "Mexico",
+              rol: "cliente",
+              accepted_terms: formState.acceptedTerms,
+              accepted_privacy: formState.acceptedPrivacy,
+              accepted_age: formState.acceptedAge,
+              accepted_marketing: formState.acceptedMarketing,
+            },
+          },
+        });
+        if (error) throw error;
+        if (!data.session && data.user?.identities?.length === 0) {
+          setError("Ya existe una cuenta registrada con este correo electrónico.");
+          return false;
+        }
+        if (!data.user || data.user.email?.toLowerCase() !== email) {
+          throw new Error("No se pudo identificar la cuenta creada.");
+        }
 
-      const { data, error } = await supabase.auth.signUp({
-        email: formState.email.trim().toLowerCase(),
-        password: formState.password,
-        options: {
-          data: userMetadata,
-        },
-      });
-
-      if (error) {
-        log.error("handleRegister: Error en signUp", error);
-        throw error;
+        registration = { email, userId: data.user.id };
+        pendingRegistration.current = registration;
+        if (!data.session) {
+          setError("Confirma tu correo y vuelve a pulsar Finalizar registro.");
+          return false;
+        }
       }
 
-      log.info("handleRegister: signUp exitoso", { userId: data.user?.id, email: data.user?.email });
-
-      if (data.user) {
-        let finalAvatarUrl = "";
-        if (formState.avatarUri) {
-          log.info("handleRegister: Subiendo foto");
-          // La cuenta ya está creada: si el servidor de archivos falla, se
-          // termina el registro sin foto y se avisa.
-          let url: string | null = null;
-          try {
-            url = await uploadImage(formState.avatarUri, "fotos", "perfiles");
-          } catch (err) {
-            log.warn("handleRegister: no se pudo subir la foto", err);
-            if (isMediaUnavailable(err)) {
-              Burnt.toast({
-                title: `${MEDIA_UNAVAILABLE_MESSAGE} Podrás agregar tu foto desde tu perfil.`,
-                preset: "error",
-                duration: 5,
-              });
-            }
-          }
-          if (url) {
-            finalAvatarUrl = url;
-            log.info("handleRegister: Foto subida", { url });
-          }
+      const { userId } = registration;
+      const { data: currentAuth, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      let session = currentAuth.session;
+      if (!session) {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email,
+          password: formState.password,
+        });
+        if (error?.code === "email_not_confirmed") {
+          setError("Confirma tu correo y vuelve a pulsar Finalizar registro.");
+          return false;
         }
+        if (error) throw error;
+        session = data.session;
+      }
+      if (session?.user.id !== userId) {
+        throw new Error("La sesión no corresponde a la cuenta del registro.");
+      }
 
-        log.info("handleRegister: Actualizando perfil con datos profesionales", { userId: data.user.id });
-        const { data: updateData, error: updateError } = await supabase
-          .from("perfiles")
-          .update({
-            ocupacion: formState.ocupacion,
-            modalidad: formState.modalidad || null,
-            nombre_inmobiliaria: formState.nombreInmobiliaria || null,
-            fecha_inicio_carrera: formState.fechaInicioCarrera || null,
-            biografia: formState.biografia || null,
-            foto: finalAvatarUrl || null,
-            // El teléfono se guarda aquí porque el trigger de la BD no persiste
-            // `celular` (solo el id). Sin esto, el campo queda vacío en
-            // "Editar Perfil" tras registrarse.
-            celular: celularDigits.length >= 10 ? celularDigits : null,
-            prefijo_celular: "+52",
-            // Garantizar que las aprobaciones queden correctas aunque el trigger de BD
-            // no las haya seteado (evita que needsApproval sea falso en _layout.tsx).
-            aprobaciones_recibidas: 0,
-            aprobaciones_requeridas: 3,
-          })
-          .eq("id", data.user.id);
+      const { data: existingProfile, error: profileError } = await supabase
+        .from("perfiles")
+        .select("id")
+        .eq("id", userId)
+        .maybeSingle();
+      if (profileError) throw profileError;
+      if (!existingProfile) {
+        const { error } = await supabase.rpc("handle_new_user");
+        if (error) throw error;
+      }
 
-        if (updateError) {
-          log.error("handleRegister: Error en update del perfil", {
-            error: updateError,
-            message: updateError.message,
-            code: updateError.code,
-            details: updateError.details,
-            hint: updateError.hint
-          });
-        } else {
-          log.info("handleRegister: Update del perfil exitoso", { updateData });
-        }
-
-        log.info("handleRegister: Configurando OneSignal");
-        OneSignal.login(data.user.id);
-        OneSignal.User.addTag("email", data.user.email ?? "");
-
-        log.info("handleRegister: Procesando invitacion");
-        await applyStoredAdvisorInvite(data.user.id);
-        log.info("handleRegister: Registro completado exitosamente", { userId: data.user.id });
-        AsyncStorage.removeItem(DRAFT_KEY).catch(() => {});
-        borrarClaves();
-        // REV13-07: el perfil se cargo al iniciar sesion, ANTES de guardar foto/ocupacion/aprobaciones. Se vuelve a
-        // pedir el perfil final para que la app no se quede en la pantalla de carga con un perfil viejo o vacio.
+      let avatarUrl: string | null = null;
+      if (formState.avatarUri) {
         try {
-          await refreshProfileRef.current?.();
-        } catch (e) {
-          log.warn("handleRegister: no se pudo refrescar el perfil", e);
+          avatarUrl = await uploadImage(formState.avatarUri, "fotos", "perfiles");
+        } catch (err) {
+          log.warn("handleRegister: no se pudo subir la foto", err);
+          if (isMediaUnavailable(err)) {
+            Burnt.toast({
+              title: `${MEDIA_UNAVAILABLE_MESSAGE} Podrás agregar tu foto desde tu perfil.`,
+              preset: "error",
+              duration: 5,
+            });
+          }
         }
       }
 
+      const { data: profile, error: updateError } = await supabase
+        .from("perfiles")
+        .update({
+          ...profileDetails,
+          ...(avatarUrl ? { foto: avatarUrl } : {}),
+        })
+        .eq("id", userId)
+        .select("*")
+        .maybeSingle();
+      if (updateError) throw updateError;
+      if (profile?.id !== userId) throw new Error("No se encontró el perfil del registro.");
+
+      let verifiedProfile = profile;
+      try {
+        if (await applyStoredAdvisorInvite(userId)) {
+          const { data, error } = await supabase
+            .from("perfiles")
+            .select("*")
+            .eq("id", userId)
+            .maybeSingle();
+          if (error) throw error;
+          if (data?.id === userId) verifiedProfile = data;
+        }
+      } catch (e) {
+        log.warn("handleRegister: no se pudo procesar la invitación", e);
+      }
+
+      const { data: finalAuth, error: finalSessionError } = await supabase.auth.getSession();
+      if (finalSessionError) throw finalSessionError;
+      if (finalAuth.session?.user.id !== userId) {
+        throw new Error("La sesión del registro ya no está disponible.");
+      }
+
+      if (Platform.OS !== "web") {
+        try {
+          OneSignal.login(userId);
+          OneSignal.User.addTag("email", email);
+        } catch (e) {
+          log.warn("handleRegister: no se pudo configurar OneSignal", e);
+        }
+      }
+
+      finishEmailRegistration({ session: finalAuth.session, profile: verifiedProfile });
+      pendingRegistration.current = null;
+      registrationActive.current = false;
+      AsyncStorage.removeItem(DRAFT_KEY).catch(() => {});
+      borrarClaves();
+      log.info("handleRegister: Registro completado exitosamente", { userId });
       return true;
     } catch (error: any) {
-      log.error("handleRegister: Error en catch", { error: error?.message, code: error?.code });
-      const msg = error?.message || "";
-      const isEmailDup =
-        msg.toLowerCase().includes("already registered") ||
-        msg.toLowerCase().includes("already in use");
-      showModal({
-        title: "Error",
-        message: isEmailDup
+      log.error("handleRegister: Error completando el registro", error);
+      if (registration) {
+        setError("Tu cuenta ya se creó. No pudimos completar tu perfil. Vuelve a pulsar Finalizar registro para reintentar.");
+      } else {
+        const msg = error?.message || "";
+        const duplicateEmail = error?.code === "user_already_exists" ||
+          /already registered|already in use/i.test(msg);
+        setError(duplicateEmail
           ? "Ya existe una cuenta registrada con este correo electrónico."
-          : msg || "Ocurrió un error al registrarse",
-        confirmText: "OK",
-      });
+          : msg || "Ocurrió un error al registrarse");
+      }
       return false;
     } finally {
+      if (!registration && registrationActive.current) {
+        finishEmailRegistration();
+        registrationActive.current = false;
+      }
+      registrationBusy.current = false;
       setLoading(false);
     }
-  }, [formState, validateStep1, validateProfessionalData, uploadImage]);
+  }, [formState, validateStep1, validateProfessionalData, uploadImage, beginEmailRegistration, finishEmailRegistration]);
+
+  const cancelRegistration = useCallback(async () => {
+    if (registrationBusy.current) return false;
+    const pending = pendingRegistration.current;
+    if (!registrationActive.current || !pending) return true;
+
+    registrationBusy.current = true;
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+      if (data.session?.user.email?.toLowerCase() === pending.email) {
+        const { error: signOutError } = await supabase.auth.signOut({ scope: "local" });
+        if (signOutError) throw signOutError;
+      }
+      finishEmailRegistration();
+      registrationActive.current = false;
+      return true;
+    } catch (error) {
+      log.warn("cancelRegistration: no se pudo cerrar la sesión del registro", error);
+      setError("No pudimos cerrar el registro. Vuelve a intentarlo.");
+      return false;
+    } finally {
+      registrationBusy.current = false;
+      setLoading(false);
+    }
+  }, [finishEmailRegistration]);
 
   return {
     // Estado
@@ -657,6 +722,7 @@ export function useAuthForm() {
     // Acciones
     handleLogin,
     handleRegister,
+    cancelRegistration,
     setLoading,
     clearError,
   };

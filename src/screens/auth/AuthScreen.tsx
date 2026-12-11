@@ -129,12 +129,18 @@ export default function AuthScreen() {
     [authForm],
   );
 
-  // Cerrar modal
-  const handleCloseModal = useCallback(() => {
+  const dismissModal = useCallback(() => {
     setModalVisible(false);
     setAuthMethod("none");
     authForm.resetForm();
   }, [authForm]);
+
+  const handleCloseModal = useCallback(async () => {
+    if (authForm.mode === "register" && authMethod === "email") {
+      if (!(await authForm.cancelRegistration())) return;
+    }
+    dismissModal();
+  }, [authForm, authMethod, dismissModal]);
 
   // Manejar auth con proveedor externo
   const handleProviderAuth = useCallback(
@@ -207,9 +213,9 @@ export default function AuthScreen() {
   const handleRegister = useCallback(async () => {
     const success = await authForm.handleRegister();
     if (success) {
-      handleCloseModal();
+      dismissModal();
     }
-  }, [authForm, handleCloseModal]);
+  }, [authForm, dismissModal]);
 
   // Validar y avanzar al paso 2
   const handleNextStep = useCallback(() => {
@@ -289,7 +295,8 @@ export default function AuthScreen() {
             onUpdateField={authForm.updateField}
             onValidateField={authForm.validateField}
             onNext={handleNextStep}
-            onBack={() => {
+            onBack={async () => {
+              if (!(await authForm.cancelRegistration())) return;
               authForm.clearError();
               setAuthMethod("none");
             }}
@@ -304,7 +311,9 @@ export default function AuthScreen() {
           loading={authForm.loading}
           onUpdateField={authForm.updateField}
           onSubmit={handleRegister}
-          onBack={() => authForm.setStep(1)}
+          onBack={() => {
+            if (!authForm.loading) authForm.setStep(1);
+          }}
         />
       );
     }
