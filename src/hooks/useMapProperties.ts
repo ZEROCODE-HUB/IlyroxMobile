@@ -1,10 +1,16 @@
-import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import type { InfiniteData } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/context/AuthContext";
 import { Property, PropertyType, GeoBounds } from "@/types";
 import { blockService } from "@/services/blockService";
 import { normalizePropertyStatus } from "@/services/propertyService";
 import { pickOperacion } from "@/utils/operaciones";
+import { logger } from "@/utils/logger";
+
+const log = logger.scoped("map-properties");
+const PAGE_SIZE = 500;
 
 /**
  * Filtros que se pueden aplicar directamente en Supabase.
@@ -73,6 +79,7 @@ interface SupabaseOperacion {
 
 interface SupabaseProperty {
   id: string;
+  created_at: string | null;
   tipo: string | null;
   subtipo: string | null;
   municipio: string | null;
@@ -130,6 +137,20 @@ interface SupabaseProperty {
   acceso_carretera: boolean | null;
   acceso_camiones: boolean | null;
   [key: string]: unknown;
+}
+
+interface MapPageCursor {
+  createdAt: string | null;
+  id: string;
+}
+
+interface MapPropertiesPage {
+  properties: Property[];
+  nextCursor?: MapPageCursor;
+}
+
+function selectMapProperties(data: InfiniteData<MapPropertiesPage>) {
+  return data.pages.flatMap((page) => page.properties);
 }
 
 function mapProperty(p: SupabaseProperty): Property {
@@ -216,10 +237,12 @@ function hasActiveServerFilters(f: MapServerFilters): boolean {
   );
 }
 
-async function fetchMapProperties(
+async function fetchMapPropertiesPage(
+  cursor: MapPageCursor | null,
+  signal: AbortSignal,
   serverFilters?: MapServerFilters,
   currentUserId?: string,
-): Promise<Property[]> {
+): Promise<MapPropertiesPage> {
   const active = serverFilters ? hasActiveServerFilters(serverFilters) : false;
   const blockedUserIds = await blockService.getBlockedUserIds(currentUserId);
 
@@ -348,16 +371,32 @@ async function fetchMapProperties(
     if (serverFilters.accesoCarretera) query = query.eq("acceso_carretera", true);
     if (serverFilters.accesoCamiones) query = query.eq("acceso_camiones", true);
 
-    // REV16: con orden definido, cuando hay mas filas de las que devuelve el servidor se conservan las mas recientes.
-    query = query.order("created_at", { ascending: false }).limit(3000);
-  } else {
-    // Sin filtros: 500 más recientes para rendimiento de browsing
-    query = query.limit(500).order("created_at", { ascending: false });
   }
 
-  const { data, error } = await query;
+  // El ID desempata fechas iguales. El cursor evita desplazar páginas cuando
+  // se publican propiedades nuevas mientras el mapa sigue cargando.
+  if (cursor?.createdAt) {
+    query = query.or(
+      `created_at.lt.${cursor.createdAt},and(created_at.eq.${cursor.createdAt},id.lt.${cursor.id}),created_at.is.null`,
+    );
+  } else if (cursor) {
+    query = query.is("created_at", null).lt("id", cursor.id);
+  }
+
+  const { data, error } = await query
+    .order("created_at", { ascending: false, nullsFirst: false })
+    .order("id", { ascending: false })
+    .limit(PAGE_SIZE)
+    .abortSignal(signal);
   if (error) throw error;
-  return (data as SupabaseProperty[]).map(mapProperty);
+
+  const rows = (data ?? []) as SupabaseProperty[];
+  const last = rows[rows.length - 1];
+  const nextCursor = rows.length === PAGE_SIZE && last
+    ? { createdAt: last.created_at, id: last.id }
+    : undefined;
+  log.debug("Página de propiedades cargada", { count: rows.length, firstPage: cursor === null, hasMore: !!nextCursor });
+  return { properties: rows.map(mapProperty), nextCursor };
 }
 
 const BASE_KEY = "map-properties";
@@ -371,24 +410,31 @@ export function useMapProperties(serverFilters?: MapServerFilters) {
       ? JSON.stringify(serverFilters)
       : "default";
 
-  // DEBUG: log filtros enviados al servidor
-  console.log("[DEBUG useMapProperties] filtros:", {
-    filterKey,
-    serverFilters: serverFilters ?? null,
-    hasActive: serverFilters ? hasActiveServerFilters(serverFilters) : false,
-  });
-
-  return useQuery({
-    queryKey: [BASE_KEY, filterKey, currentUserId ?? "anon"],
-    queryFn: () => fetchMapProperties(serverFilters, currentUserId),
+  const viewerKey = currentUserId ?? "anon";
+  const query = useInfiniteQuery({
+    queryKey: [BASE_KEY, "pages", viewerKey, filterKey],
+    initialPageParam: null as MapPageCursor | null,
+    queryFn: ({ pageParam, signal }) => fetchMapPropertiesPage(pageParam, signal, serverFilters, currentUserId),
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+    select: selectMapProperties,
     staleTime: filterKey === "default" ? 5 * 60 * 1000 : 60 * 1000,
     gcTime: 10 * 60 * 1000,
-    placeholderData: keepPreviousData,
-    // REV16: un fallo momentaneo de red/servidor se reintenta (antes 1 vez) en lugar de mostrar 0 resultados.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2] === viewerKey ? previous : undefined,
     retry: 3,
     retryDelay: (n: number) => Math.min(1000 * 2 ** n, 8000),
-    refetchOnReconnect: true,
+    refetchOnReconnect: (cachedQuery) => cachedQuery.state.status === "error" ? "always" : true,
+    refetchOnMount: (cachedQuery) => cachedQuery.state.status === "error" ? "always" : true,
   });
+
+  const { fetchNextPage, hasNextPage, isFetching, isPlaceholderData, isError } = query;
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isPlaceholderData && !isError) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [fetchNextPage, hasNextPage, isFetching, isPlaceholderData, isError]);
+
+  return query;
 }
 
 export function useInvalidateMapProperties() {

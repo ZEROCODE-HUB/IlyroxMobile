@@ -242,8 +242,8 @@ const ClusterBubble = React.memo(({ x, y, count }: ClusterBubbleProps) => {
           borderColor: "white",
         }}
       >
-        <Text style={clusterCountStyle}>
-          {count > 999 ? "999+" : count}
+        <Text style={clusterCountStyle} numberOfLines={1} adjustsFontSizeToFit>
+          {count.toLocaleString("es-MX")}
         </Text>
       </View>
     </View>

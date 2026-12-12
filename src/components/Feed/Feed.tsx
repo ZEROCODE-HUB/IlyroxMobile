@@ -82,6 +82,13 @@ const Feed: React.FC<FeedProps> = ({
     enableAutoRefresh: false,
   });
 
+  const {
+    pendingUsers,
+    approveUser,
+    rejectUser,
+    refresh: refreshApprovals,
+  } = useUserApprovals(currentUserId, currentUserState);
+
   const handleRefresh = useCallback(async () => {
     setIsUserRefreshing(true);
     setCommunityRefreshSignal((value) => value + 1);
@@ -127,13 +134,6 @@ const Feed: React.FC<FeedProps> = ({
   const dynamicPaddingTop = useMemo(() => {
     return Platform.OS === "ios" ? insets.top + 140 : insets.top + 130;
   }, [insets.top]);
-
-  const {
-    pendingUsers,
-    approveUser,
-    rejectUser,
-    refresh: refreshApprovals,
-  } = useUserApprovals(currentUserId, currentUserState);
 
   // Banner de notificación
   const [bannerText, setBannerText] = useState("");

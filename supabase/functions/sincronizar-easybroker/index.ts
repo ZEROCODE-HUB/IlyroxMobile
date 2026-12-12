@@ -8,9 +8,17 @@ const corsHeaders = {
 };
 
 const EASYBROKER_BASE = "https://api.easybroker.com/v1";
+const VALIDATION_TIMEOUT_MS = 10000;
 const BATCH_SIZE = 5;      // Propiedades en paralelo por lote
 const BATCH_DELAY_MS = 200; // Delay entre lotes (respeta rate limit de 20 req/s)
 const PAGE_LIMIT = 50;
+
+function jsonResponse(body: Record<string, unknown>, status = 200) {
+  return new Response(JSON.stringify(body), {
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+    status,
+  });
+}
 
 serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -19,6 +27,7 @@ serve(async (req) => {
 
   let syncId: string | undefined;
   let usuario_id: string | undefined;
+  let catalogStatus: number | undefined;
 
   const supabaseClient = createClient(
     Deno.env.get("SUPABASE_URL") ?? "",
@@ -52,20 +61,39 @@ serve(async (req) => {
 
     // ── Modo test: solo validar que la API key es correcta ────────────────
     if (test_only) {
-      const testRes = await fetch(
-        `${EASYBROKER_BASE}/properties?limit=1`,
-        { headers: { "X-Authorization": api_key, accept: "application/json" } },
-      );
-      if (!testRes.ok) {
-        return new Response(
-          JSON.stringify({ success: false, error: "API Key inválida o sin permisos" }),
-          { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 401 },
-        );
+      let testRes: Response;
+      const signal = AbortSignal.timeout(VALIDATION_TIMEOUT_MS);
+      try {
+        testRes = await fetch(`${EASYBROKER_BASE}/properties?limit=1`, {
+          headers: { "X-Authorization": api_key, accept: "application/json" },
+          signal,
+        });
+      } catch {
+        console.warn("EasyBroker: falló la validación", {
+          stage: "validation",
+          reason: signal.aborted ? "timeout" : "network",
+        });
+        return jsonResponse({
+          success: false,
+          code: "EASYBROKER_UNREACHABLE",
+          error: "No se pudo conectar con EasyBroker",
+        }, signal.aborted ? 504 : 502);
       }
-      return new Response(
-        JSON.stringify({ success: true }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } },
-      );
+
+      if (!testRes.ok) {
+        const providerStatus = testRes.status;
+        console.warn("EasyBroker: falló la validación", {
+          stage: "validation",
+          provider_status: providerStatus,
+        });
+        return jsonResponse({
+          success: false,
+          code: "EASYBROKER_HTTP_ERROR",
+          provider_status: providerStatus,
+          error: "EasyBroker devolvió un error al validar la conexión",
+        }, providerStatus >= 400 && providerStatus < 500 ? providerStatus : 502);
+      }
+      return jsonResponse({ success: true });
     }
 
     console.log(`\n========================================`);
@@ -132,8 +160,8 @@ serve(async (req) => {
       });
 
       if (!res.ok) {
-        const errorText = await res.text();
-        throw new Error(`Error al obtener propiedades (pág ${paginaActual}): ${res.status} - ${errorText}`);
+        catalogStatus = res.status;
+        throw new Error(`EasyBroker devolvió HTTP ${catalogStatus} al consultar la página ${paginaActual} de propiedades.`);
       }
 
       const data = await res.json();
@@ -366,7 +394,10 @@ serve(async (req) => {
       { headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   } catch (error: any) {
-    console.error(`\n❌ ERROR CRÍTICO: ${error.message}\n`);
+    console.error("EasyBroker: falló la sincronización", {
+      stage: syncId ? "sync" : "sync_start",
+      provider_status: catalogStatus,
+    });
 
     if (syncId) {
       await supabaseClient
@@ -382,9 +413,19 @@ serve(async (req) => {
         .eq("usuario_id", usuario_id);
     }
 
-    return new Response(
-      JSON.stringify({ success: false, error: error.message }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400 },
-    );
+    if (catalogStatus !== undefined) {
+      return jsonResponse({
+        success: false,
+        code: "EASYBROKER_HTTP_ERROR",
+        provider_status: catalogStatus,
+        error: "EasyBroker devolvió un error al consultar el catálogo",
+      }, catalogStatus >= 400 && catalogStatus < 500 ? catalogStatus : 502);
+    }
+
+    return jsonResponse({
+      success: false,
+      code: syncId ? "EASYBROKER_SYNC_FAILED" : "EASYBROKER_SYNC_START_FAILED",
+      error: syncId ? "No se completó la sincronización" : "No se pudo iniciar la sincronización",
+    }, 400);
   }
 });
