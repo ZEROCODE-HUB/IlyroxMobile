@@ -89,7 +89,7 @@ function isValidPolygon(polygon: unknown): polygon is Array<{ latitude: number; 
  * Por eso el resultado se suma a un offset calibrado con `pointForCoordinate`.
  *
  * Si `mapSize` aún no está disponible (antes del primer onLayout), devuelve
- * null y el caller cae al fallback de `pointForCoordinate`.
+ * null. Las capas se vuelven a calcular cuando el contenedor ya tiene tamaño.
  */
 function latLngToScreen(
   lat: number,
@@ -314,9 +314,11 @@ export const PropertyMap: React.FC<PropertyMapProps> = ({
   const mapInstanceRef = useRef<any>(null);
   const markersRef = useRef<any[]>([]);
   const [mapReady, setMapReady] = useState(false);
-  // Tamaño del wrapper de RN del MapView. Se usa como base para el cálculo
-  // matemático de posiciones de badges/burbujas/vértices. Sin embargo, el
-  // wrapper de RN puede tener un tamaño DIFERENTE al MKMapView nativo en
+  // Tamaño del contenedor de RN, que comparte origen y límites con las capas
+  // absolutas de badges/burbujas/vértices. El MapView ocupa ese contenedor al
+  // 100%, pero medir al padre evita depender del orden de layout de la vista
+  // nativa y de sus superficies en Android. El contenedor puede tener un
+  // tamaño DIFERENTE al MKMapView nativo en
   // iOS (por safe area, paddingAdjustmentBehavior, elementos UI como
   // brújula/escala que se renderizan dentro del MKMapView pero NO afectan
   // su área de coordenadas). Por eso `mapOffset` captura la diferencia entre
@@ -615,18 +617,6 @@ export const PropertyMap: React.FC<PropertyMapProps> = ({
   useEffect(() => { mapReadyRef.current = mapReady; }, [mapReady]);
   const propertiesRef = useRef(properties);
   useEffect(() => { propertiesRef.current = properties; }, [properties]);
-  // Re-calibrar offset cuando el tamaño del wrapper cambia. NO se hace dentro
-  // del setMapSize updater (sería un side-effect durante render, anti-patrón
-  // que puede causar crashes con React 18 / Fabric).
-  useEffect(() => {
-    if (mapSize && mapReady) {
-      calibrateOffset(true).catch(() => {});
-    }
-    // calibrateOffset es estable (useCallback con deps en updateOverlayPositions,
-    // que es estable). No lo pongo en deps para no crear un loop.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapSize, mapReady]);
-
   // Optimized function to calculate positions only for visible elements.
   // Implementación SÍNCRONA con matemática pura (latLngToScreen) + offset
   // calibrado con `pointForCoordinate`. Esto da posiciones EXACTAS (no
@@ -637,7 +627,7 @@ export const PropertyMap: React.FC<PropertyMapProps> = ({
   // (safe area, elementos UI), causando que los badges se quedaran
   // desfasados del marker nativo. La calibración con pointForCoordinate
   // captura esa diferencia y la corrige.
-  const updateOverlayPositions = useCallback((region?: any) => {
+  const updateOverlayPositions = useCallback((region?: any, force = false) => {
     if (Platform.OS === "web" || !nativeMapRef.current || !mapReadyRef.current) return;
     if (!mountedRef.current) return;
 
@@ -649,7 +639,7 @@ export const PropertyMap: React.FC<PropertyMapProps> = ({
     // en cada onRegionChange a 60fps triggerea un re-render, pero React
     // reconcilia badges/burbujas con keys estables y solo cambia sus
     // posiciones (left/top) → mount/unmount cero, solo updates de estilo.
-    if (region && now - lastUpdateRef.current < 16) return; // máx 1 llamada por frame
+    if (!force && region && now - lastUpdateRef.current < 16) return; // máx 1 llamada por frame
     lastUpdateRef.current = now;
 
     const { latitude, longitude, latitudeDelta, longitudeDelta } = activeRegion;
@@ -792,10 +782,22 @@ export const PropertyMap: React.FC<PropertyMapProps> = ({
   }, [updateOverlayPositions]);
 
   useEffect(() => {
-    if (mapReady) {
-      updateOverlayPositions();
+    if (!mapReady || !mapSize) return;
+    // Recalcular también al cambiar el tamaño del contenedor. En Android el
+    // onLayout del MapView puede preceder a la primera región/calibración; si
+    // aquella calibración produce offset cero, esperar a que el offset cambie
+    // deja las capas vacías aunque las coordenadas ya sean válidas.
+    updateOverlayPositions(undefined, true);
+  }, [mapReady, mapSize, properties, clusters, currentRegion, updateOverlayPositions]);
+
+  // Recalibrar el origen del mapa cuando el contenedor ya tiene dimensiones y
+  // el mapa nativo está listo. Se mantiene separado del cálculo anterior para
+  // que cada actualización de propiedades no haga una llamada nativa extra.
+  useEffect(() => {
+    if (mapSize && mapReady) {
+      calibrateOffset(true).catch(() => {});
     }
-  }, [properties.length, mapReady, currentRegion]);
+  }, [mapSize, mapReady, calibrateOffset]);
 
   // Recalcular la posición del primer vértice al añadir/quitar puntos o al
   // entrar/salir del modo dibujo (esas acciones no disparan onRegionChange).
@@ -1455,20 +1457,22 @@ export const PropertyMap: React.FC<PropertyMapProps> = ({
   }
 
   return (
-    <View style={styles.container}>
+    <View
+      style={styles.container}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        if (width > 0 && height > 0) {
+          setMapSize((prev) =>
+            prev && prev.width === width && prev.height === height
+              ? prev
+              : { width, height },
+          );
+        }
+      }}
+    >
       <MapView
         ref={nativeMapRef}
         style={styles.mapNative}
-        onLayout={(e) => {
-          const { width, height } = e.nativeEvent.layout;
-          if (width > 0 && height > 0) {
-            setMapSize((prev) =>
-              prev && prev.width === width && prev.height === height
-                ? prev
-                : { width, height }
-            );
-          }
-        }}
         mapType={mapTypeId}
         provider={
           Platform.OS === "android" ? PROVIDER_GOOGLE : PROVIDER_DEFAULT
@@ -1488,7 +1492,7 @@ export const PropertyMap: React.FC<PropertyMapProps> = ({
         onRegionChangeComplete={(region) => {
           regionRef.current = region;
           setCurrentRegion(region);
-          updateOverlayPositions(region);
+          updateOverlayPositions(region, true);
           // Re-calibrar después de cada gesto completado, por si la UI del
           // MKMapView (brújula, escala) cambió y eso afecta el offset entre
           // wrapper y MKMapView nativo.
