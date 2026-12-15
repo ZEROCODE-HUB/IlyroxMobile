@@ -41,6 +41,7 @@ import {
 import { COLORS } from "@/constants/colors";
 import { logger } from "@/utils/logger";
 import { getPlaceDetails, boundsToRegion, boundsCenter } from "@/lib/geocodingService";
+import { DEFAULT_COUNTRY, getCountryConfig } from "@/lib/location/registry";
 import { useSearchHistory } from "@/hooks/useSearchHistory";
 import { useSearchStore } from "@/store/searchStore";
 import { usePropertyCacheStore } from "@/store/propertyCacheStore";
@@ -311,6 +312,26 @@ const MapSearch: React.FC<MapSearchProps> = ({ properties, onSaveSearch }) => {
     const geocode = async () => {
       if (cancelled) return;
       try {
+        // Las sugerencias "Todo el estado" creadas localmente usan un ID
+        // sintético (estado-*), no un Google Place ID. Centrarlas con el
+        // centro estatal configurado evita depender de Google Geocoding.
+        if (sel.type === "estado" && sel.placeId?.startsWith("estado-")) {
+          const countryConfig = getCountryConfig(DEFAULT_COUNTRY);
+          const stateName = countryConfig.normalizeLevel1(sel.name);
+          const center = countryConfig.level1Coords[stateName];
+          if (center) {
+            const delta = 1.2;
+            setFocusRegionThrottled({
+              latitude: center.lat,
+              longitude: center.lng,
+              latitudeDelta: delta,
+              longitudeDelta: delta,
+            });
+            addSelectedAsChip(undefined);
+            return;
+          }
+        }
+
         if (!googleApiKey) return;
 
         // DEBUG: inicio de geocode

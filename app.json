@@ -2,7 +2,7 @@
   "expo": {
     "name": "ilyrox",
     "slug": "ilyrox",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "runtimeVersion": {
       "policy": "fingerprint"
     },
@@ -68,6 +68,7 @@
         // "backgroundImage": "./src/assets/icon_ilyrox.jpg"
       },
       "package": "com.ilyrox.app",
+      "versionCode": 29,
       "intentFilters": [
         {
           "action": "VIEW",
