@@ -326,6 +326,7 @@ export function useAuthForm() {
   const validateProfessionalData = useCallback(
     (requireEstado = false): boolean => {
       const {
+        avatarUri,
         estado,
         ocupacion,
         modalidad,
@@ -337,6 +338,14 @@ export function useAuthForm() {
         acceptedAge,
       } = formState;
 
+      if (!avatarUri) {
+        showModal({
+          title: "Error",
+          message: "Agrega una foto de perfil para continuar",
+          confirmText: "OK",
+        });
+        return false;
+      }
       if (requireEstado && !estado) {
         showModal({
           title: "Error",

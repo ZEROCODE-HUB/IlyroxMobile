@@ -389,6 +389,7 @@ const PropertyCard: React.FC<PropertyCardProps> = ({
             sobre el fondo blanco, donde al ser blancos no se veían. */}
         <ImageGallery
           images={images}
+          resetKey={item.id}
           aspectRatio={DIMENSIONS.POST_ASPECT_RATIO}
           minHeight={ACTIONS_COLUMN_MIN_HEIGHT}
           showDots={true}

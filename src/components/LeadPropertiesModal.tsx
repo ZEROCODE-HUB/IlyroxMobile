@@ -355,6 +355,7 @@ export const LeadPropertiesModal: React.FC<LeadPropertiesModalProps> = ({
             initialNumToRender={4}
             maxToRenderPerBatch={4}
             windowSize={7}
+            removeClippedSubviews={false}
             renderItem={({ item: property }) => (
               <View style={styles.propertyCardWrapper}>
                 <PropertyCard

@@ -42,6 +42,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         {showBackButton && onBack ? (
           <SafePressable
             onPress={onBack}
+            hitSlop={8}
             style={styles.backButton}
             accessibilityLabel="Volver"
             accessibilityRole="button"

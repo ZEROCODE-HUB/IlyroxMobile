@@ -71,6 +71,8 @@ export interface ImageGalleryProps {
   onIndexChange?: (index: number) => void;
   /** Índice inicial para posicionar el carousel al montarse. */
   initialIndex?: number;
+  /** Identidad del elemento que contiene la galería; cambia al reciclar una tarjeta. */
+  resetKey?: string | number;
 }
 
 const ImageGallery: React.FC<ImageGalleryProps> = ({
@@ -83,6 +85,7 @@ const ImageGallery: React.FC<ImageGalleryProps> = ({
   onImagePress,
   onIndexChange,
   initialIndex = 0,
+  resetKey,
 }) => {
   const [containerWidth, setContainerWidth] = useState(SCREEN_WIDTH);
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
@@ -94,6 +97,7 @@ const ImageGallery: React.FC<ImageGalleryProps> = ({
 
   // Referencia al FlatList - Tipado correcto para GH FlatList
   const flatListRef = useRef<FlatList<string>>(null);
+  const previousResetKeyRef = useRef(resetKey);
 
   // Callback para manejar cambios de layout y ajustar el ancho de las imágenes
   const onLayout = useCallback(
@@ -110,6 +114,22 @@ const ImageGallery: React.FC<ImageGalleryProps> = ({
   // (FlatList no admite cambiarlo), pero el callback puede variar entre renders.
   const onIndexChangeRef = useRef(onIndexChange);
   onIndexChangeRef.current = onIndexChange;
+
+  // FlashList puede reciclar la tarjeta que contiene esta galería para otra
+  // publicación. Reinicia el índice visual y el offset nativo al cambiar su ID.
+  useEffect(() => {
+    if (Object.is(previousResetKeyRef.current, resetKey)) return;
+
+    previousResetKeyRef.current = resetKey;
+    const nextIndex = Math.max(0, Math.min(initialIndex, images.length - 1));
+
+    setCurrentIndex(nextIndex);
+    onIndexChangeRef.current?.(nextIndex);
+    flatListRef.current?.scrollToOffset({
+      offset: containerWidth * nextIndex,
+      animated: false,
+    });
+  }, [containerWidth, images.length, initialIndex, resetKey]);
 
   // Scroll inicial al índice proporcionado (para sincronizar con feed)
   useEffect(() => {
@@ -194,7 +214,7 @@ const ImageGallery: React.FC<ImageGalleryProps> = ({
         initialNumToRender={2}
         maxToRenderPerBatch={3}
         windowSize={5}
-        removeClippedSubviews={true}
+        removeClippedSubviews={false}
         nestedScrollEnabled={true}
         style={styles.scroll}
         initialScrollIndex={initialIndex}

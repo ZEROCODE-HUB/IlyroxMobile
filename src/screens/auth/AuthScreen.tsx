@@ -8,6 +8,8 @@ import React, { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
   Text,
+  Pressable,
+  ScrollView,
   StyleSheet,
   TouchableOpacity,
   Image,
@@ -25,6 +27,7 @@ import { router } from "expo-router";
 
 // Hooks
 import { useAuthForm } from "./hooks/useAuthForm";
+import type { AuthFormState } from "./hooks/useAuthForm";
 import { useExternalAuth, AuthProvider, ExternalAuthFormData } from "./hooks";
 
 // Componentes
@@ -38,9 +41,40 @@ import {
 
 type AuthMethod = "none" | "email" | "external";
 
+function getMissingBasicFields(form: AuthFormState): string[] {
+  const missing: string[] = [];
+  if (!form.name) missing.push("Nombre");
+  if (!form.lastNamePaterno) missing.push("Apellido paterno");
+  if (!form.lastNameMaterno) missing.push("Apellido materno");
+  if (!form.email) missing.push("Correo electrónico");
+  if (!form.password) missing.push("Contraseña");
+  if (!form.confirmPassword) missing.push("Confirmar contraseña");
+  if (!form.estado) missing.push("Estado");
+  return missing;
+}
+
+function getMissingProfessionalFields(form: AuthFormState): string[] {
+  const missing: string[] = [];
+  if (!form.avatarUri) missing.push("Foto de perfil");
+  if (!form.ocupacion) missing.push("Ocupación");
+  if (form.ocupacion === "Asesor Inmobiliario") {
+    if (!form.modalidad) missing.push("Modalidad");
+    if (form.modalidad === "Inmobiliaria" && !form.nombreInmobiliaria) {
+      missing.push("Nombre de inmobiliaria");
+    }
+  }
+  if (!form.fechaInicioCarrera) missing.push("Fecha de inicio de carrera");
+  if (!form.biografia) missing.push("Biografía");
+  if (!form.acceptedTerms) missing.push("Aceptar Términos y Condiciones");
+  if (!form.acceptedPrivacy) missing.push("Aceptar la Política de Privacidad");
+  if (!form.acceptedAge) missing.push("Confirmar que tienes 18 años o más");
+  return missing;
+}
+
 export default function AuthScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [authMethod, setAuthMethod] = useState<AuthMethod>("none");
+  const [missingFields, setMissingFields] = useState<string[]>([]);
 
   // Estado para auth externa
   const [externalFormData, setExternalFormData] =
@@ -122,6 +156,7 @@ export default function AuthScreen() {
       authForm.setMode(mode);
       authForm.setStep(1);
       authForm.resetForm();
+      setMissingFields([]);
       setAuthMethod("none");
       setModalVisible(true);
       if (mode === "register") void authForm.restoreDraft();
@@ -130,6 +165,7 @@ export default function AuthScreen() {
   );
 
   const dismissModal = useCallback(() => {
+    setMissingFields([]);
     setModalVisible(false);
     setAuthMethod("none");
     authForm.resetForm();
@@ -211,6 +247,11 @@ export default function AuthScreen() {
 
   // Manejar registro con email
   const handleRegister = useCallback(async () => {
+    Keyboard.dismiss();
+    setMissingFields([
+      ...getMissingBasicFields(authForm.formState),
+      ...getMissingProfessionalFields(authForm.formState),
+    ]);
     const success = await authForm.handleRegister();
     if (success) {
       dismissModal();
@@ -219,10 +260,22 @@ export default function AuthScreen() {
 
   // Validar y avanzar al paso 2
   const handleNextStep = useCallback(() => {
+    Keyboard.dismiss();
+    const missing = getMissingBasicFields(authForm.formState);
+    if (missing.length > 0) {
+      setMissingFields(missing);
+      authForm.validateStep1();
+      return;
+    }
     if (authForm.validateStep1()) {
+      setMissingFields([]);
       authForm.setStep(2);
     }
   }, [authForm]);
+
+  const dismissMissingFields = useCallback(() => {
+    setMissingFields([]);
+  }, []);
 
   // "Olvidé mi contraseña": en iOS un Modal nativo presentado tapa la navegación,
   // así que cerramos primero el bottom sheet y luego navegamos.
@@ -416,6 +469,52 @@ export default function AuthScreen() {
           {/* Contenido del modal */}
           {renderModalContent()}
         </View>
+        {missingFields.length > 0 && (
+          <View style={styles.missingFieldsOverlay}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={dismissMissingFields}
+              accessibilityRole="button"
+              accessibilityLabel="Cerrar campos pendientes"
+            />
+            <View style={styles.missingFieldsDialog}>
+              <View style={styles.missingFieldsIcon}>
+                <Ionicons
+                  name="alert-circle"
+                  size={32}
+                  color={COLORS.errorDark}
+                />
+              </View>
+              <Text style={styles.missingFieldsTitle}>Campos pendientes</Text>
+              <Text style={styles.missingFieldsDescription}>
+                Completa estos campos para continuar con tu registro:
+              </Text>
+              <ScrollView
+                style={styles.missingFieldsList}
+                showsVerticalScrollIndicator={false}
+              >
+                {missingFields.map((field) => (
+                  <View key={field} style={styles.missingFieldsRow}>
+                    <Ionicons
+                      name="ellipse"
+                      size={8}
+                      color={COLORS.errorDark}
+                      style={styles.missingFieldsBullet}
+                    />
+                    <Text style={styles.missingFieldsItem}>{field}</Text>
+                  </View>
+                ))}
+              </ScrollView>
+              <Button
+                label="Entendido"
+                onPress={dismissMissingFields}
+                variant="primary"
+                size="lg"
+                fullWidth
+              />
+            </View>
+          </View>
+        )}
       </AppBottomSheet>
     </View>
   );
@@ -492,6 +591,67 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     padding: 24,
     width: "100%",
+  },
+  missingFieldsOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 100,
+    elevation: 20,
+    backgroundColor: "rgba(15, 23, 42, 0.52)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  missingFieldsDialog: {
+    width: "100%",
+    maxWidth: 380,
+    maxHeight: "85%",
+    backgroundColor: COLORS.white,
+    borderRadius: 20,
+    padding: 24,
+  },
+  missingFieldsIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: COLORS.errorLight,
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "center",
+    marginBottom: 12,
+  },
+  missingFieldsTitle: {
+    fontSize: 20,
+    fontWeight: "bold",
+    color: COLORS.textPrimary,
+    textAlign: "center",
+    marginBottom: 8,
+  },
+  missingFieldsDescription: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: COLORS.textSecondary,
+    textAlign: "center",
+    marginBottom: 16,
+  },
+  missingFieldsList: {
+    flexGrow: 0,
+    maxHeight: 300,
+    marginBottom: 20,
+  },
+  missingFieldsRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+    marginBottom: 10,
+  },
+  missingFieldsBullet: {
+    marginTop: 6,
+  },
+  missingFieldsItem: {
+    flex: 1,
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    lineHeight: 21,
   },
   errorBanner: {
     flexDirection: "row",

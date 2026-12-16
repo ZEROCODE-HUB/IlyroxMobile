@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   View,
   StyleSheet,
@@ -26,9 +26,19 @@ const LazyImage: React.FC<LazyImageProps> = ({
 }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
+  const retryCount = useRef(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
   const isArray = Array.isArray(source);
+
+  useEffect(
+    () => () => {
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    },
+    [],
+  );
 
   const handleLoadStart = () => {
     setIsLoading(true);
@@ -41,6 +51,17 @@ const LazyImage: React.FC<LazyImageProps> = ({
 
   const handleError = () => {
     setIsLoading(false);
+    if (!isArray && retryCount.current === 0) {
+      retryCount.current = 1;
+      setHasError(true);
+      retryTimer.current = setTimeout(() => {
+        retryTimer.current = null;
+        setHasError(false);
+        setIsLoading(true);
+        setRetryKey(1);
+      }, 300);
+      return;
+    }
     setHasError(true);
   };
 
@@ -85,6 +106,7 @@ const LazyImage: React.FC<LazyImageProps> = ({
             />
           ) : (
             <Image
+              key={retryKey}
               source={source as { uri: string }}
               style={[style, { borderRadius }]}
               onLoadStart={handleLoadStart}

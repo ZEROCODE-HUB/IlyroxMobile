@@ -213,6 +213,7 @@ const PostCard: React.FC<PostCardProps> = ({
           ) : (
             <ImageGallery
               images={images}
+              resetKey={item.id}
               aspectRatio={DIMENSIONS.POST_ASPECT_RATIO}
               showDots={true}
               showImageCount={false}

@@ -69,7 +69,6 @@ export function RegisterStepTwo({
   const handleSubmit = () => {
     if (!formState.avatarUri) {
       setPhotoTouched(true);
-      return;
     }
     onSubmit();
   };
@@ -218,11 +217,6 @@ export function RegisterStepTwo({
         loading={loading}
         onPress={handleSubmit}
         text="Finalizar Registro"
-        disabled={
-          !formState.acceptedTerms ||
-          !formState.acceptedPrivacy ||
-          !formState.acceptedAge
-        }
       />
 
       <BackButton onPress={onBack} text="Volver al paso 1" />
